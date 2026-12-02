@@ -1,6 +1,12 @@
 from __future__ import annotations
+import os
 from fastapi import HTTPException
 from app.services.common import now_iso, row_dict
+
+# 缺号待法只贯彻这一种：等补。
+# 跳号时这段停在写入中，帧数只算点过名的号，缺的号补上、凑满门槛才封口并提交索引；
+# 不打空洞，也不在缺号时封口。
+GAP_POLICY = "等补"
 
 
 def rules(conn):
@@ -26,6 +32,31 @@ def open_segment(conn, camera_id: int):
         "SELECT * FROM segments WHERE camera_id=? AND state='写入中' ORDER BY id DESC LIMIT 1",
         (camera_id,),
     ).fetchone()
+
+
+def named_frames(conn, segment_id: int) -> list[int]:
+    """这段账上点过名的帧号，从小到大。"""
+    rows = conn.execute(
+        "SELECT frame_no FROM segment_frames WHERE segment_id=? ORDER BY frame_no",
+        (segment_id,),
+    ).fetchall()
+    return [int(r["frame_no"]) for r in rows]
+
+
+def missing_frames(named: list[int]) -> list[int]:
+    """1 到最大帧号之间还没点名的号。"""
+    if not named:
+        return []
+    have = set(named)
+    return [n for n in range(1, max(have) + 1) if n not in have]
+
+
+def seg_view(conn, seg) -> dict:
+    d = row_dict(seg)
+    named = named_frames(conn, d["id"])
+    d["frame_nos"] = named
+    d["missing"] = missing_frames(named)
+    return d
 
 
 def _next_seq(conn, camera_id: int) -> int:
@@ -75,10 +106,15 @@ def stop_rec(conn, camera_id: int):
     return row_dict(camera(conn, camera_id))
 
 
-def push_frame(conn, camera_id: int):
+def push_frame(conn, camera_id: int, frame_no: int | None):
     cam = camera(conn, camera_id)
     if cam["rec_state"] != "录制中":
         raise HTTPException(409, "机位未在录制")
+    if frame_no is None:
+        raise HTTPException(400, "送帧必须带帧号，不能只靠加一")
+    frame_no = int(frame_no)
+    if frame_no < 1:
+        raise HTTPException(400, "帧号从 1 开始")
     rule = rules(conn)
     seg = open_segment(conn, camera_id)
     if not seg:
@@ -93,8 +129,22 @@ def push_frame(conn, camera_id: int):
             (cur.lastrowid, "未提交", now_iso()),
         )
         seg = conn.execute("SELECT * FROM segments WHERE id=?", (cur.lastrowid,)).fetchone()
-    frames = int(seg["frames"]) + 1
-    if frames >= int(rule["frames_per_seg"]):
+    named = named_frames(conn, seg["id"])
+    if frame_no in named:
+        # 同一段里同一个帧号不能算两次：原样返回，帧数不加
+        return seg_view(conn, conn.execute("SELECT * FROM segments WHERE id=?", (seg["id"],)).fetchone())
+    conn.execute(
+        "INSERT INTO segment_frames(segment_id, frame_no, at) VALUES (?,?,?)",
+        (seg["id"], frame_no, now_iso()),
+    )
+    # 走查专用断点：帧号入账后、段状态落定前把进程掐断，
+    # 验证一笔写到一半断开不能只留下跳过来的那个号。只在环境变量点名时触发。
+    if os.environ.get("REELRING_CRASH_AFTER_FRAME_NO") == str(frame_no):
+        os._exit(1)
+    named.append(frame_no)
+    frames = len(named)
+    if frames >= int(rule["frames_per_seg"]) and not missing_frames(named):
+        # 凑满门槛且没有跳过的号：封口并提交索引
         conn.execute(
             """UPDATE segments
                SET frames=?, state='已封口', index_state='已提交', sealed_at=?
@@ -106,8 +156,9 @@ def push_frame(conn, camera_id: int):
             (now_iso(), seg["id"]),
         )
     else:
+        # 等补：缺号没补上之前停在写入中，帧数只算点过名的号，不封口不提交索引
         conn.execute("UPDATE segments SET frames=? WHERE id=?", (frames, seg["id"]))
-    return row_dict(conn.execute("SELECT * FROM segments WHERE id=?", (seg["id"],)).fetchone())
+    return seg_view(conn, conn.execute("SELECT * FROM segments WHERE id=?", (seg["id"],)).fetchone())
 
 
 def power_cut(conn, camera_id: int):
@@ -150,6 +201,8 @@ def ring_face(conn, camera_id: int):
                 "frames": s["frames"] if s else 0,
                 "index_state": s["index_state"] if s else None,
                 "segment_id": s["id"] if s else None,
+                "frame_nos": named_frames(conn, s["id"]) if s else [],
+                "missing": missing_frames(named_frames(conn, s["id"])) if s else [],
             }
         )
     return {

@@ -13,7 +13,7 @@ export default function Segments() {
       {err && <p className="err">{err}</p>}
       <table>
         <thead>
-          <tr><th>机位</th><th>序号</th><th>槽</th><th>帧</th><th>文件</th><th>索引</th><th>开写</th><th>封口</th></tr>
+          <tr><th>机位</th><th>序号</th><th>槽</th><th>帧</th><th>帧号</th><th>文件</th><th>索引</th><th>开写</th><th>封口</th></tr>
         </thead>
         <tbody>
           {rows.map((s) => (
@@ -22,6 +22,10 @@ export default function Segments() {
               <td className="mono">{s.seq}</td>
               <td className="mono">{s.slot_no}</td>
               <td>{s.frames}</td>
+              <td className="mono">
+                {s.frame_nos.join("、") || "—"}
+                {s.missing.length > 0 && <>（缺 {s.missing.join("、")}）</>}
+              </td>
               <td><span className={`tag tag-${s.state}`}>{s.state}</span></td>
               <td><span className={`tag tag-${s.index_state}`}>{s.index_state}</span></td>
               <td className="mono">{s.opened_at}</td>

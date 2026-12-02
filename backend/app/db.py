@@ -52,6 +52,13 @@ def init_schema(conn: sqlite3.Connection) -> None:
           opened_at TEXT,
           sealed_at TEXT
         );
+        CREATE TABLE IF NOT EXISTS segment_frames (
+          id INTEGER PRIMARY KEY,
+          segment_id INTEGER NOT NULL,
+          frame_no INTEGER NOT NULL,
+          at TEXT,
+          UNIQUE(segment_id, frame_no)
+        );
         CREATE TABLE IF NOT EXISTS index_lines (
           id INTEGER PRIMARY KEY,
           segment_id INTEGER NOT NULL,

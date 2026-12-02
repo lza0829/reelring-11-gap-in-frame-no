@@ -1,4 +1,5 @@
 from __future__ import annotations
+from typing import Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from app.db import db
@@ -9,13 +10,14 @@ router = APIRouter(tags=["采集"])
 
 class PushIn(BaseModel):
     camera_id: int
+    frame_no: Optional[int] = None
 
 
 @router.post("/采集/送帧")
 def push(body: PushIn):
     try:
         with db() as conn:
-            return push_frame(conn, body.camera_id)
+            return push_frame(conn, body.camera_id, body.frame_no)
     except HTTPException as e:
         if e.status_code == 409 and "卡满" in str(e.detail):
             with db() as conn:

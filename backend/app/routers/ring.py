@@ -2,7 +2,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 from app.db import db
 from app.services.common import row_dict
-from app.services.ring import ring_face
+from app.services.ring import missing_frames, named_frames, ring_face
 
 router = APIRouter(tags=["环面"])
 
@@ -21,7 +21,14 @@ def segments():
                FROM segments s JOIN cameras c ON c.id=s.camera_id
                ORDER BY s.id DESC"""
         ).fetchall()
-        return [row_dict(r) for r in rows]
+        out = []
+        for r in rows:
+            d = row_dict(r)
+            named = named_frames(conn, d["id"])
+            d["frame_nos"] = named
+            d["missing"] = missing_frames(named)
+            out.append(d)
+        return out
 
 
 @router.get("/索引")
